@@ -126,15 +126,23 @@ function buildUserPrompt(input: WeekReportInput): string {
 // не осталось кредитов; честно просим пополнить, а не молча портим ответ.
 const MIN_AFFORDABLE_TOKENS = 400;
 
+export class OpenRouterTimeoutError extends Error {
+  constructor() {
+    super("ИИ не успел подготовить материалы. Попробуйте ещё раз или выберите более короткий период.");
+  }
+}
+
 /** Один HTTP-запрос к OpenRouter конкретной моделью и с заданным max_tokens. */
 async function openRouterRequest(
   apiKey: string,
   model: string,
   messages: { role: "system" | "user"; content: string }[],
   maxTokens: number,
+  signal?: AbortSignal,
 ): Promise<Response> {
   return fetch(OPENROUTER_URL, {
     method: "POST",
+    signal,
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
@@ -156,13 +164,14 @@ async function openRouterRequest(
  * по предпочтению семейств. Кэшируется на час. При ошибке — пустой список
  * (сработает статический резерв).
  */
-async function discoverFreeModels(apiKey: string): Promise<string[]> {
+async function discoverFreeModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {
   if (freeModelCache && Date.now() - freeModelCache.at < FREE_CACHE_MS) {
     return freeModelCache.ids;
   }
   try {
     const res = await fetch(OPENROUTER_MODELS_URL, {
       headers: { Authorization: `Bearer ${apiKey}` },
+      signal,
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -194,19 +203,21 @@ async function discoverFreeModels(apiKey: string): Promise<string[]> {
  * Модели-кандидаты по порядку: заданная OPENROUTER_MODEL (если есть) → живые
  * бесплатные из каталога OpenRouter → статический резерв. Без дублей.
  */
-async function modelCandidates(apiKey: string): Promise<string[]> {
+async function* modelCandidates(apiKey: string, signal?: AbortSignal) {
   const seen = new Set<string>();
-  const out: string[] = [];
-  const add = (m?: string | null) => {
-    if (m && !seen.has(m)) {
-      seen.add(m);
-      out.push(m);
-    }
-  };
-  add(process.env.OPENROUTER_MODEL);
-  for (const m of await discoverFreeModels(apiKey)) add(m);
-  for (const m of FALLBACK_MODELS) add(m);
-  return out;
+  const configured = process.env.OPENROUTER_MODEL;
+  if (configured) {
+    seen.add(configured);
+    yield configured;
+  }
+  if (signal?.aborted) return;
+  const catalogSignal = signal && AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
+  const freeModels = await discoverFreeModels(apiKey, catalogSignal);
+  for (const model of [...freeModels, ...FALLBACK_MODELS]) {
+    if (seen.has(model)) continue;
+    seen.add(model);
+    yield model;
+  }
 }
 
 // Ответы, при которых стоит попробовать следующую модель, а не падать:
@@ -218,7 +229,7 @@ function isSkippable(status: number): boolean {
 
 async function callOpenRouter(
   messages: { role: "system" | "user"; content: string }[],
-  opts: { maxTokens?: number } = {},
+  opts: { maxTokens?: number; timeoutMs?: number } = {},
 ): Promise<{ content: string; model: string }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
@@ -226,52 +237,67 @@ async function callOpenRouter(
   }
 
   const wantTokens = opts.maxTokens ?? MAX_TOKENS;
+  const deadline = opts.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined;
+  let timedOut = false;
   let lastSkip = ""; // последняя пропущенная модель и код ответа
 
-  for (const model of await modelCandidates(apiKey)) {
+  for await (const model of modelCandidates(apiKey, deadline)) {
+    if (deadline?.aborted) break;
+    const signal = deadline && AbortSignal.any([deadline, AbortSignal.timeout(20_000)]);
     let res: Response;
     try {
-      res = await openRouterRequest(apiKey, model, messages, wantTokens);
+      res = await openRouterRequest(apiKey, model, messages, wantTokens, signal);
+
+      // При 402 OpenRouter может сообщить, сколько токенов доступно на балансе.
+      if (res.status === 402) {
+        const text = await res.text();
+        const afford = Number(text.match(/can only afford (\d+)/)?.[1]);
+        if (afford >= MIN_AFFORDABLE_TOKENS && afford < wantTokens) {
+          res = await openRouterRequest(apiKey, model, messages, afford, signal);
+        }
+      }
     } catch {
-      lastSkip = `${model}: сеть`;
+      timedOut ||= signal?.aborted === true;
+      lastSkip = `${model}: ${signal?.aborted ? "таймаут" : "сеть"}`;
       continue;
     }
 
-    // На аккаунте мало кредитов: OpenRouter отдаёт 402 и сообщает, сколько
-    // токенов сейчас «по карману». Подстраиваемся и повторяем один раз.
     if (res.status === 402) {
-      const text = await res.text();
-      const afford = Number(text.match(/can only afford (\d+)/)?.[1]);
-      if (Number.isFinite(afford) && afford >= MIN_AFFORDABLE_TOKENS) {
-        res = await openRouterRequest(apiKey, model, messages, afford);
-      } else {
-        throw new Error(
-          "Недостаточно кредитов OpenRouter для ответа. Пополните баланс " +
-            "или выберите бесплатную модель (OPENROUTER_MODEL): " +
-            "https://openrouter.ai/settings/credits",
-        );
-      }
+      throw new Error(
+        "Недостаточно кредитов OpenRouter для ответа. Пополните баланс " +
+          "или выберите бесплатную модель (OPENROUTER_MODEL): " +
+          "https://openrouter.ai/settings/credits",
+      );
     }
 
     // Модель снята, перегружена или у провайдера сбой — обычная ситуация для
     // free-тарифа. Не падаем, а пробуем следующую модель из списка кандидатов.
     if (isSkippable(res.status)) {
+      timedOut ||= res.status === 408 || res.status === 504;
       lastSkip = `${model}: ${res.status}`;
       continue;
     }
     if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`OpenRouter ${res.status}: ${text.slice(0, 300)}`);
+      throw new Error(`Не удалось получить ответ от OpenRouter (HTTP ${res.status})`);
     }
 
-    const data = await res.json();
-    const content: string | undefined = data?.choices?.[0]?.message?.content;
-    if (!content || !content.trim()) {
+    const data = await res.json().catch(() => null);
+    const choice = data?.choices?.[0];
+    const error = data?.error ?? choice?.error;
+    if (!data || error) {
+      timedOut ||= signal?.aborted === true || error?.code === 408 || error?.code === 504;
+      lastSkip = `${model}: ${error?.code ?? "некорректный ответ"}`;
+      continue;
+    }
+    const content = choice?.message?.content;
+    if (typeof content !== "string" || !content.trim()) {
       lastSkip = `${model}: пустой ответ`;
       continue;
     }
-    return { content: content.trim(), model: data.model || model };
+    return { content: content.trim(), model: typeof data.model === "string" ? data.model : model };
   }
+
+  if (deadline && (deadline.aborted || timedOut)) throw new OpenRouterTimeoutError();
 
   throw new Error(
     "Бесплатные модели OpenRouter сейчас перегружены или недоступны. " +
@@ -498,7 +524,7 @@ const REVIEW_SYSTEM_PROMPT = `Ты — карьерный ассистент. П
 ## Что обсудить с руководителем
 3–5 готовых реплик и вопросов для разговора: где нужна поддержка, ресурсы, обратная связь или развитие. Формулируй так, чтобы можно было произнести вслух.
 
-Если в конце дан «Личный акцент» — учти его при расстановке приоритетов, но не в ущерб честности.`;
+Уложись в 500 слов. Если в конце дан «Личный акцент» — учти его при расстановке приоритетов, но не в ущерб честности.`;
 
 export type ReviewInput = {
   periodLabel: string;
@@ -548,10 +574,13 @@ function buildReviewPrompt(input: ReviewInput): string {
 export async function writeReviewPrep(
   input: ReviewInput,
 ): Promise<{ content: string; model: string }> {
-  return callOpenRouter([
-    { role: "system", content: REVIEW_SYSTEM_PROMPT },
-    { role: "user", content: buildReviewPrompt(input) },
-  ]);
+  return callOpenRouter(
+    [
+      { role: "system", content: REVIEW_SYSTEM_PROMPT },
+      { role: "user", content: buildReviewPrompt(input) },
+    ],
+    { maxTokens: 2048, timeoutMs: 45_000 },
+  );
 }
 
 // ---------------------------------------------------------------------------

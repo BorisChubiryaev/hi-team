@@ -79,18 +79,24 @@ export default function ReviewPrepPanel({
   async function generate() {
     setLoading(true);
     setError("");
+    const signal = AbortSignal.timeout(65_000);
+    const timeoutMessage = "Сервер не успел подготовить материалы. Попробуйте ещё раз.";
     try {
       const res = await fetch("/api/review", {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ start, end, label, focus }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Ошибка генерации");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || typeof data?.content !== "string") {
+        const fallback = res.status === 504 ? timeoutMessage : "Не удалось подготовить материалы. Попробуйте ещё раз.";
+        throw new Error(typeof data?.error === "string" ? data.error : fallback);
+      }
       setContent(data.content);
       setGeneratedAt(new Date().toLocaleDateString("ru-RU"));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Ошибка");
+      setError(signal.aborted ? timeoutMessage : e instanceof Error ? e.message : "Ошибка генерации");
     } finally {
       setLoading(false);
     }
