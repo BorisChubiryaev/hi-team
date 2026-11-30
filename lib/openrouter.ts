@@ -137,6 +137,12 @@ export class OpenRouterTimeoutError extends Error {
   }
 }
 
+function abortAfter(milliseconds: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), milliseconds);
+  return { controller, clear: () => clearTimeout(timer) };
+}
+
 /** Один HTTP-запрос к OpenRouter конкретной моделью и с заданным max_tokens. */
 async function openRouterRequest(
   apiKey: string,
@@ -229,8 +235,10 @@ async function* modelCandidates(apiKey: string, signal?: AbortSignal, preferredM
     yield model;
   }
   if (signal?.aborted) return;
-  const catalogSignal = signal && AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
-  const { ids, reasoningOptional } = await discoverFreeModels(apiKey, catalogSignal);
+  const timeout = signal ? abortAfter(3_000) : undefined;
+  const catalogSignal = signal && timeout && AbortSignal.any([signal, timeout.controller.signal]);
+  const { ids, reasoningOptional } = await discoverFreeModels(apiKey, catalogSignal)
+    .finally(() => timeout?.clear());
   const orderedIds = signal
     ? [...ids.filter((id) => reasoningOptional.has(id)), ...ids.filter((id) => !reasoningOptional.has(id))]
     : ids;
@@ -271,70 +279,72 @@ async function callOpenRouter(
 
   for await (const model of modelCandidates(apiKey, deadline, opts.preferredModel)) {
     if (deadline?.aborted) break;
-    const signal = deadline && AbortSignal.any([
-      deadline,
-      AbortSignal.timeout(opts.attemptTimeoutMs ?? 50_000),
-    ]);
-    const disableReasoning = Boolean(deadline && freeModelCache?.reasoningOptional.has(model));
-    let res: Response;
+    const timeout = deadline ? abortAfter(opts.attemptTimeoutMs ?? 50_000) : undefined;
+    const signal = deadline && timeout && AbortSignal.any([deadline, timeout.controller.signal]);
     try {
-      res = await openRouterRequest(apiKey, model, messages, wantTokens, signal, disableReasoning);
+      const disableReasoning = Boolean(deadline && freeModelCache?.reasoningOptional.has(model));
+      let res: Response;
+      try {
+        res = await openRouterRequest(apiKey, model, messages, wantTokens, signal, disableReasoning);
 
-      // При 402 OpenRouter может сообщить, сколько токенов доступно на балансе.
-      if (res.status === 402) {
-        const text = await res.text();
-        const afford = Number(text.match(/can only afford (\d+)/)?.[1]);
-        if (afford >= MIN_AFFORDABLE_TOKENS && afford < wantTokens) {
-          res = await openRouterRequest(apiKey, model, messages, afford, signal, disableReasoning);
+        // При 402 OpenRouter может сообщить, сколько токенов доступно на балансе.
+        if (res.status === 402) {
+          const text = await res.text();
+          const afford = Number(text.match(/can only afford (\d+)/)?.[1]);
+          if (afford >= MIN_AFFORDABLE_TOKENS && afford < wantTokens) {
+            res = await openRouterRequest(apiKey, model, messages, afford, signal, disableReasoning);
+          }
         }
+      } catch {
+        timedOut ||= signal?.aborted === true;
+        lastSkip = `${model}: ${signal?.aborted ? "таймаут" : "сеть"}`;
+        continue;
       }
-    } catch {
-      timedOut ||= signal?.aborted === true;
-      lastSkip = `${model}: ${signal?.aborted ? "таймаут" : "сеть"}`;
-      continue;
-    }
 
-    if (res.status === 402) {
-      throw new Error(
-        "Недостаточно кредитов OpenRouter для ответа. Пополните баланс " +
-          "или выберите бесплатную модель (OPENROUTER_MODEL): " +
-          "https://openrouter.ai/settings/credits",
-      );
-    }
+      if (res.status === 402) {
+        throw new Error(
+          "Недостаточно кредитов OpenRouter для ответа. Пополните баланс " +
+            "или выберите бесплатную модель (OPENROUTER_MODEL): " +
+            "https://openrouter.ai/settings/credits",
+        );
+      }
 
-    // Модель снята, перегружена или у провайдера сбой — обычная ситуация для
-    // free-тарифа. Не падаем, а пробуем следующую модель из списка кандидатов.
-    if (isSkippable(res.status)) {
-      timedOut ||= res.status === 408 || res.status === 504;
-      lastSkip = `${model}: ${res.status}`;
-      continue;
-    }
-    if (!res.ok) {
-      throw new Error(`Не удалось получить ответ от OpenRouter (HTTP ${res.status})`);
-    }
+      // Модель снята, перегружена или у провайдера сбой — обычная ситуация для
+      // free-тарифа. Не падаем, а пробуем следующую модель из списка кандидатов.
+      if (isSkippable(res.status)) {
+        timedOut ||= res.status === 408 || res.status === 504;
+        lastSkip = `${model}: ${res.status}`;
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`Не удалось получить ответ от OpenRouter (HTTP ${res.status})`);
+      }
 
-    const data = await res.json().catch(() => null);
-    const choice = data?.choices?.[0];
-    const error = data?.error ?? choice?.error;
-    if (!data || error) {
-      timedOut ||= signal?.aborted === true || error?.code === 408 || error?.code === 504;
-      lastSkip = `${model}: ${error?.code ?? "некорректный ответ"}`;
-      continue;
+      const data = await res.json().catch(() => null);
+      const choice = data?.choices?.[0];
+      const error = data?.error ?? choice?.error;
+      if (!data || error) {
+        timedOut ||= signal?.aborted === true || error?.code === 408 || error?.code === 504;
+        lastSkip = `${model}: ${error?.code ?? "некорректный ответ"}`;
+        continue;
+      }
+      const content = choice?.message?.content;
+      if (typeof content !== "string" || !content.trim()) {
+        lastSkip = `${model}: пустой ответ`;
+        continue;
+      }
+      if (opts.acceptContent && !opts.acceptContent(content)) {
+        lastSkip = `${model}: неполный ответ`;
+        continue;
+      }
+      return {
+        content: content.trim(),
+        model: typeof data.model === "string" ? data.model : model,
+        requestedModel: model,
+      };
+    } finally {
+      timeout?.clear();
     }
-    const content = choice?.message?.content;
-    if (typeof content !== "string" || !content.trim()) {
-      lastSkip = `${model}: пустой ответ`;
-      continue;
-    }
-    if (opts.acceptContent && !opts.acceptContent(content)) {
-      lastSkip = `${model}: неполный ответ`;
-      continue;
-    }
-    return {
-      content: content.trim(),
-      model: typeof data.model === "string" ? data.model : model,
-      requestedModel: model,
-    };
   }
 
   if (deadline && (deadline.aborted || timedOut)) throw new OpenRouterTimeoutError();
@@ -632,8 +642,8 @@ function buildReviewChunks(projects: ReviewInput["projects"]): string[] {
 export async function writeReviewPrep(
   input: ReviewInput,
 ): Promise<{ content: string; model: string }> {
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(150_000)]);
+  const timeout = abortAfter(150_000);
+  const signal = timeout.controller.signal;
   const focus = input.focus?.trim();
   const context = [
     `Сотрудник: ${input.userName}. Период: ${input.periodLabel}.`,
@@ -681,7 +691,8 @@ export async function writeReviewPrep(
     );
     return { content, model };
   } finally {
-    controller.abort();
+    timeout.clear();
+    timeout.controller.abort();
   }
 }
 
