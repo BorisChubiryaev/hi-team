@@ -29,6 +29,7 @@ export default function ReviewPrepPanel({
   const [generatedAt, setGeneratedAt] = useState(initialGeneratedAt ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [reportDraft, setReportDraft] = useState("");
   const [copied, setCopied] = useState(false);
   const [tgState, setTgState] = useState<"idle" | "sent">("idle");
   const [tgPending, startTg] = useTransition();
@@ -89,10 +90,15 @@ export default function ReviewPrepPanel({
         body: JSON.stringify({ start, end, label, focus }),
       });
       const data = await res.json().catch(() => null);
+      if (res.ok && typeof data?.draft === "string") {
+        setReportDraft(data.draft);
+        return;
+      }
       if (!res.ok || typeof data?.content !== "string") {
         const fallback = res.status === 504 ? timeoutMessage : "Не удалось подготовить материалы. Попробуйте ещё раз.";
         throw new Error(typeof data?.error === "string" ? data.error : fallback);
       }
+      setReportDraft("");
       setContent(data.content);
       setGeneratedAt(new Date().toLocaleDateString("ru-RU"));
     } catch (e) {
@@ -112,14 +118,14 @@ export default function ReviewPrepPanel({
     }
   }
 
-  function download() {
-    const blob = new Blob([`# Подготовка к встрече — ${label}\n\n${content}`], {
+  function download(text: string, fileName: string) {
+    const blob = new Blob([text], {
       type: "text/markdown;charset=utf-8",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `review-${start}_${end}.md`;
+    a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -177,7 +183,10 @@ export default function ReviewPrepPanel({
             </button>
             <button
               type="button"
-              onClick={download}
+              onClick={() => download(
+                `# Подготовка к встрече — ${label}\n\n${content}`,
+                `review-${start}_${end}.md`,
+              )}
               className="btn btn-ghost btn-sm"
             >
               Скачать .md
@@ -209,6 +218,21 @@ export default function ReviewPrepPanel({
 
       {loading && <p className="mt-2 text-sm text-muted" role="status">За большой период анализ может занять несколько минут.</p>}
       {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+      {reportDraft && (
+        <section className="mt-4 rounded-lg border border-line bg-panel p-4">
+          <p className="text-sm text-muted" role="status">
+            ИИ временно недоступен. Ниже черновик из ваших отчётов. Он доступен в этой вкладке.
+          </p>
+          <button
+            type="button"
+            onClick={() => download(reportDraft, `review-draft-${start}_${end}.md`)}
+            className="btn btn-ghost btn-sm my-2"
+          >
+            Скачать черновик
+          </button>
+          <Markdown>{reportDraft}</Markdown>
+        </section>
+      )}
 
       {editing ? (
         <div className="mt-5 border-t border-line pt-4">
@@ -246,7 +270,7 @@ export default function ReviewPrepPanel({
         <div className="mt-5 border-t border-line pt-4">
           <Markdown>{content}</Markdown>
         </div>
-      ) : (
+      ) : reportDraft ? null : (
         <p className="mt-4 text-sm text-muted">
           {hasData
             ? "Нажмите «Собрать материалы» — AI подготовит по вашим отчётам достижения, вклад по проектам, преодолённые сложности и темы для разговора с руководителем."

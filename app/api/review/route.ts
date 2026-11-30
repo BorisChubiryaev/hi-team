@@ -3,7 +3,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { OpenRouterTimeoutError } from "@/lib/openrouter";
 import { customPeriod } from "@/lib/periods";
 import { generateAndSaveReviewPrep } from "@/lib/review";
 import { writesReports } from "@/lib/roles";
@@ -41,7 +40,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Ваша роль не заполняет отчёты" }, { status: 403 });
     }
 
-    const { content, model } = await generateAndSaveReviewPrep({
+    const result = await generateAndSaveReviewPrep({
       userId: user.id,
       userName: user.name ?? user.email,
       start: period.start,
@@ -49,14 +48,8 @@ export async function POST(req: Request) {
       label,
       focus,
     });
-    return NextResponse.json({ content, model });
+    return NextResponse.json(result);
   } catch (e) {
-    if (e instanceof OpenRouterTimeoutError) {
-      console.warn("[review] Generation timed out", {
-        periodDays: Math.round((period.end.getTime() - period.start.getTime()) / 86_400_000) + 1,
-      });
-      return NextResponse.json({ error: e.message }, { status: 504 });
-    }
     const message = e instanceof Error ? e.message : "Ошибка генерации";
     // «Нет отчётов» — ожидаемая ситуация, отдаём 400.
     const status = message.includes("нет отчётов") ? 400 : 502;

@@ -131,8 +131,8 @@ function buildUserPrompt(input: WeekReportInput): string {
 // не осталось кредитов; честно просим пополнить, а не молча портим ответ.
 const MIN_AFFORDABLE_TOKENS = 400;
 
-export class OpenRouterTimeoutError extends Error {
-  constructor() {
+class OpenRouterTimeoutError extends Error {
+  constructor(readonly attempts: number) {
     super("ИИ не успел подготовить материалы за выбранный период. Попробуйте ещё раз.");
   }
 }
@@ -228,22 +228,30 @@ async function discoverFreeModels(apiKey: string, signal?: AbortSignal): Promise
  * Затем бесплатные модели из каталога OpenRouter и статический резерв.
  */
 async function* modelCandidates(apiKey: string, signal?: AbortSignal, preferredModel?: string) {
+  const configured = process.env.OPENROUTER_MODEL;
+  const getCatalog = async () => {
+    const timeout = signal ? abortAfter(3_000) : undefined;
+    const catalogSignal = signal && timeout && AbortSignal.any([signal, timeout.controller.signal]);
+    return discoverFreeModels(apiKey, catalogSignal).finally(() => timeout?.clear());
+  };
+  // Для настроенной бесплатной модели тоже читаем настройки reasoning.
+  const catalog = signal && configured?.endsWith(":free") && !preferredModel
+    ? await getCatalog()
+    : undefined;
   const seen = new Set<string>();
-  for (const model of [preferredModel, process.env.OPENROUTER_MODEL]) {
+  for (const model of [preferredModel, configured]) {
     if (!model || seen.has(model)) continue;
     seen.add(model);
     yield model;
   }
   if (signal?.aborted) return;
-  const timeout = signal ? abortAfter(3_000) : undefined;
-  const catalogSignal = signal && timeout && AbortSignal.any([signal, timeout.controller.signal]);
-  const { ids, reasoningOptional } = await discoverFreeModels(apiKey, catalogSignal)
-    .finally(() => timeout?.clear());
+  const { ids, reasoningOptional } = catalog ?? await getCatalog();
   const orderedIds = signal
     ? [...ids.filter((id) => reasoningOptional.has(id)), ...ids.filter((id) => !reasoningOptional.has(id))]
     : ids;
   const freeModels = orderedIds.slice(0, MAX_FREE_CANDIDATES);
-  for (const model of [...freeModels, ...FALLBACK_MODELS]) {
+  const reserve = signal ? ["openrouter/free"] : FALLBACK_MODELS;
+  for (const model of [...freeModels, ...reserve]) {
     if (seen.has(model)) continue;
     seen.add(model);
     yield model;
@@ -274,12 +282,14 @@ async function callOpenRouter(
 
   const wantTokens = opts.maxTokens ?? MAX_TOKENS;
   const deadline = opts.signal;
+  let attempts = 0;
   let timedOut = false;
   let lastSkip = ""; // последняя пропущенная модель и код ответа
 
   for await (const model of modelCandidates(apiKey, deadline, opts.preferredModel)) {
     if (deadline?.aborted) break;
-    const timeout = deadline ? abortAfter(opts.attemptTimeoutMs ?? 50_000) : undefined;
+    attempts++;
+    const timeout = deadline ? abortAfter(opts.attemptTimeoutMs ?? 22_000) : undefined;
     const signal = deadline && timeout && AbortSignal.any([deadline, timeout.controller.signal]);
     try {
       const disableReasoning = Boolean(deadline && freeModelCache?.reasoningOptional.has(model));
@@ -302,6 +312,10 @@ async function callOpenRouter(
       }
 
       if (res.status === 402) {
+        if (deadline) {
+          lastSkip = `${model}: 402`;
+          continue;
+        }
         throw new Error(
           "Недостаточно кредитов OpenRouter для ответа. Пополните баланс " +
             "или выберите бесплатную модель (OPENROUTER_MODEL): " +
@@ -347,7 +361,7 @@ async function callOpenRouter(
     }
   }
 
-  if (deadline && (deadline.aborted || timedOut)) throw new OpenRouterTimeoutError();
+  if (deadline && (deadline.aborted || timedOut)) throw new OpenRouterTimeoutError(attempts);
 
   throw new Error(
     "Бесплатные модели OpenRouter сейчас перегружены или недоступны. " +
@@ -642,7 +656,8 @@ function buildReviewChunks(projects: ReviewInput["projects"]): string[] {
 export async function writeReviewPrep(
   input: ReviewInput,
 ): Promise<{ content: string; model: string }> {
-  const timeout = abortAfter(150_000);
+  const startedAt = Date.now();
+  const timeout = abortAfter(110_000);
   const signal = timeout.controller.signal;
   const focus = input.focus?.trim();
   const context = [
@@ -651,17 +666,19 @@ export async function writeReviewPrep(
     ...(focus ? [`Личный акцент от сотрудника: ${focus}`] : []),
   ].join("\n");
   const chunks = buildReviewChunks(input.projects);
+  let stage = "итог";
 
   try {
     let reports = `Недельные отчёты по проектам:\n\n${chunks[0] ?? ""}`;
     let preferredModel: string | undefined;
     if (chunks.length > 1) {
+      stage = "анализ частей";
       const summarizeChunk = (chunk: string) => callOpenRouter(
         [
           { role: "system", content: REVIEW_EVIDENCE_PROMPT },
           { role: "user", content: `${context}\n\nЧасть недельных отчётов:\n\n${chunk}` },
         ],
-        { maxTokens: 1536, signal, attemptTimeoutMs: 35_000, preferredModel },
+        { maxTokens: 1536, signal, attemptTimeoutMs: 17_000, preferredModel },
       );
       const first = await summarizeChunk(chunks[0]);
       preferredModel = first.requestedModel;
@@ -670,10 +687,12 @@ export async function writeReviewPrep(
         const batch = chunks.slice(offset, offset + REVIEW_PARALLEL_CHUNKS);
         const results = await Promise.all(batch.map(summarizeChunk));
         for (const result of results) notes.push(result.content);
+        preferredModel = results.at(-1)?.requestedModel ?? preferredModel;
       }
       reports = `Фактические заметки по всем частям периода:\n\n${notes.join("\n\n---\n\n")}`;
     }
 
+    stage = "итог";
     const { content, model } = await callOpenRouter(
       [
         { role: "system", content: REVIEW_SYSTEM_PROMPT },
@@ -690,6 +709,15 @@ export async function writeReviewPrep(
       },
     );
     return { content, model };
+  } catch (error) {
+    console.warn("[review] OpenRouter generation failed", {
+      stage,
+      chunks: chunks.length,
+      elapsedMs: Date.now() - startedAt,
+      timeout: error instanceof OpenRouterTimeoutError,
+      attempts: error instanceof OpenRouterTimeoutError ? error.attempts : undefined,
+    });
+    throw error;
   } finally {
     timeout.clear();
     timeout.controller.abort();

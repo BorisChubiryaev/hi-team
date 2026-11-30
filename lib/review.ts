@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/db";
 import { writeReviewPrep, type ReviewInput } from "@/lib/openrouter";
+import { buildReviewDraft } from "@/lib/review-draft";
 
 export type ReviewStats = {
   weeksTotal: number; // недель с отчётами команды в периоде
@@ -84,14 +85,14 @@ export async function generateAndSaveReviewPrep(params: {
   end: Date;
   label: string;
   focus: string;
-}): Promise<{ content: string; model: string }> {
+}): Promise<{ content: string; model: string } | { draft: string }> {
   const { userId, userName, start, end, label, focus } = params;
   const data = await getReviewData(userId, start, end);
   if (!data.hasData) {
     throw new Error("За этот период у вас нет отчётов");
   }
 
-  const { content, model } = await writeReviewPrep({
+  const input: ReviewInput = {
     periodLabel: label,
     userName,
     focus: focus || undefined,
@@ -102,7 +103,14 @@ export async function generateAndSaveReviewPrep(params: {
       blockers: data.stats.blockers,
     },
     projects: data.projects,
-  });
+  };
+  let result: { content: string; model: string };
+  try {
+    result = await writeReviewPrep(input);
+  } catch {
+    return { draft: buildReviewDraft(input) };
+  }
+  const { content, model } = result;
 
   await prisma.reviewPrep.upsert({
     where: {
