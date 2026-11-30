@@ -8,7 +8,7 @@ import { customPeriod } from "@/lib/periods";
 import { generateAndSaveReviewPrep } from "@/lib/review";
 import { writesReports } from "@/lib/roles";
 
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 export async function POST(req: Request) {
   let body: { start?: unknown; end?: unknown; label?: unknown; focus?: unknown } | null;
@@ -52,6 +52,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ content, model });
   } catch (e) {
     if (e instanceof OpenRouterTimeoutError) {
+      console.warn("[review] Generation timed out", {
+        periodDays: Math.round((period.end.getTime() - period.start.getTime()) / 86_400_000) + 1,
+      });
       return NextResponse.json({ error: e.message }, { status: 504 });
     }
     const message = e instanceof Error ? e.message : "Ошибка генерации";

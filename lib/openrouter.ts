@@ -27,7 +27,12 @@ const FREE_PREFERENCE = [
 ];
 
 // Кэш живого списка бесплатных моделей (снижаем число запросов к /models).
-let freeModelCache: { at: number; ids: string[] } | null = null;
+type FreeModelCatalog = {
+  ids: string[];
+  reasoningOptional: Set<string>;
+};
+
+let freeModelCache: (FreeModelCatalog & { at: number }) | null = null;
 const FREE_CACHE_MS = 60 * 60 * 1000; // 1 час
 const MAX_FREE_CANDIDATES = 6; // не перебирать десятки моделей на одном вызове
 
@@ -128,7 +133,7 @@ const MIN_AFFORDABLE_TOKENS = 400;
 
 export class OpenRouterTimeoutError extends Error {
   constructor() {
-    super("ИИ не успел подготовить материалы. Попробуйте ещё раз или выберите более короткий период.");
+    super("ИИ не успел подготовить материалы за выбранный период. Попробуйте ещё раз.");
   }
 }
 
@@ -139,6 +144,7 @@ async function openRouterRequest(
   messages: { role: "system" | "user"; content: string }[],
   maxTokens: number,
   signal?: AbortSignal,
+  disableReasoning = false,
 ): Promise<Response> {
   return fetch(OPENROUTER_URL, {
     method: "POST",
@@ -155,6 +161,7 @@ async function openRouterRequest(
       temperature: 0.3,
       max_tokens: maxTokens,
       messages,
+      ...(disableReasoning ? { reasoning: { effort: "none" } } : {}),
     }),
   });
 }
@@ -164,55 +171,70 @@ async function openRouterRequest(
  * по предпочтению семейств. Кэшируется на час. При ошибке — пустой список
  * (сработает статический резерв).
  */
-async function discoverFreeModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {
+async function discoverFreeModels(apiKey: string, signal?: AbortSignal): Promise<FreeModelCatalog> {
   if (freeModelCache && Date.now() - freeModelCache.at < FREE_CACHE_MS) {
-    return freeModelCache.ids;
+    return freeModelCache;
   }
+  const catalog: FreeModelCatalog = { ids: [], reasoningOptional: new Set() };
   try {
     const res = await fetch(OPENROUTER_MODELS_URL, {
       headers: { Authorization: `Bearer ${apiKey}` },
       signal,
     });
-    if (!res.ok) return [];
+    if (!res.ok) return catalog;
     const data = await res.json();
     const rows: unknown[] = Array.isArray(data?.data) ? data.data : [];
     const ids = rows
-      .map((m) => m as { id?: string; pricing?: Record<string, unknown> })
+      .map((m) => m as {
+        id?: string;
+        pricing?: Record<string, unknown>;
+        reasoning?: { mandatory?: boolean; supported_efforts?: string[] | null };
+      })
       .filter((m) => {
         const p = m.pricing ?? {};
         // Бесплатно = нулевая цена и за промпт, и за ответ.
         return Number(p.prompt) === 0 && Number(p.completion) === 0;
       })
-      .map((m) => m.id)
-      .filter((id): id is string => typeof id === "string");
+      .flatMap(({ id, reasoning }) => {
+        if (typeof id !== "string") return [];
+        if (reasoning?.mandatory === false &&
+          (!reasoning.supported_efforts || reasoning.supported_efforts.includes("none"))) {
+          catalog.reasoningOptional.add(id);
+        }
+        return [id];
+      });
 
     const score = (id: string) => {
       const i = FREE_PREFERENCE.findIndex((f) => id.toLowerCase().includes(f));
       return i === -1 ? FREE_PREFERENCE.length : i;
     };
     ids.sort((a, b) => score(a) - score(b));
-    const top = ids.slice(0, MAX_FREE_CANDIDATES);
-    if (top.length) freeModelCache = { at: Date.now(), ids: top };
-    return top;
+    catalog.ids = ids;
+    if (ids.length) freeModelCache = { at: Date.now(), ...catalog };
   } catch {
-    return [];
+    return catalog;
   }
+  return catalog;
 }
 
 /**
- * Модели-кандидаты по порядку: заданная OPENROUTER_MODEL (если есть) → живые
- * бесплатные из каталога OpenRouter → статический резерв. Без дублей.
+ * Сначала модель, уже ответившая в рамках этого запроса, и OPENROUTER_MODEL.
+ * Затем бесплатные модели из каталога OpenRouter и статический резерв.
  */
-async function* modelCandidates(apiKey: string, signal?: AbortSignal) {
+async function* modelCandidates(apiKey: string, signal?: AbortSignal, preferredModel?: string) {
   const seen = new Set<string>();
-  const configured = process.env.OPENROUTER_MODEL;
-  if (configured) {
-    seen.add(configured);
-    yield configured;
+  for (const model of [preferredModel, process.env.OPENROUTER_MODEL]) {
+    if (!model || seen.has(model)) continue;
+    seen.add(model);
+    yield model;
   }
   if (signal?.aborted) return;
   const catalogSignal = signal && AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
-  const freeModels = await discoverFreeModels(apiKey, catalogSignal);
+  const { ids, reasoningOptional } = await discoverFreeModels(apiKey, catalogSignal);
+  const orderedIds = signal
+    ? [...ids.filter((id) => reasoningOptional.has(id)), ...ids.filter((id) => !reasoningOptional.has(id))]
+    : ids;
+  const freeModels = orderedIds.slice(0, MAX_FREE_CANDIDATES);
   for (const model of [...freeModels, ...FALLBACK_MODELS]) {
     if (seen.has(model)) continue;
     seen.add(model);
@@ -229,31 +251,41 @@ function isSkippable(status: number): boolean {
 
 async function callOpenRouter(
   messages: { role: "system" | "user"; content: string }[],
-  opts: { maxTokens?: number; timeoutMs?: number } = {},
-): Promise<{ content: string; model: string }> {
+  opts: {
+    maxTokens?: number;
+    signal?: AbortSignal;
+    attemptTimeoutMs?: number;
+    acceptContent?: (content: string) => boolean;
+    preferredModel?: string;
+  } = {},
+): Promise<{ content: string; model: string; requestedModel: string }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
     throw new Error("OPENROUTER_API_KEY не задан в окружении");
   }
 
   const wantTokens = opts.maxTokens ?? MAX_TOKENS;
-  const deadline = opts.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined;
+  const deadline = opts.signal;
   let timedOut = false;
   let lastSkip = ""; // последняя пропущенная модель и код ответа
 
-  for await (const model of modelCandidates(apiKey, deadline)) {
+  for await (const model of modelCandidates(apiKey, deadline, opts.preferredModel)) {
     if (deadline?.aborted) break;
-    const signal = deadline && AbortSignal.any([deadline, AbortSignal.timeout(20_000)]);
+    const signal = deadline && AbortSignal.any([
+      deadline,
+      AbortSignal.timeout(opts.attemptTimeoutMs ?? 50_000),
+    ]);
+    const disableReasoning = Boolean(deadline && freeModelCache?.reasoningOptional.has(model));
     let res: Response;
     try {
-      res = await openRouterRequest(apiKey, model, messages, wantTokens, signal);
+      res = await openRouterRequest(apiKey, model, messages, wantTokens, signal, disableReasoning);
 
       // При 402 OpenRouter может сообщить, сколько токенов доступно на балансе.
       if (res.status === 402) {
         const text = await res.text();
         const afford = Number(text.match(/can only afford (\d+)/)?.[1]);
         if (afford >= MIN_AFFORDABLE_TOKENS && afford < wantTokens) {
-          res = await openRouterRequest(apiKey, model, messages, afford, signal);
+          res = await openRouterRequest(apiKey, model, messages, afford, signal, disableReasoning);
         }
       }
     } catch {
@@ -294,7 +326,15 @@ async function callOpenRouter(
       lastSkip = `${model}: пустой ответ`;
       continue;
     }
-    return { content: content.trim(), model: typeof data.model === "string" ? data.model : model };
+    if (opts.acceptContent && !opts.acceptContent(content)) {
+      lastSkip = `${model}: неполный ответ`;
+      continue;
+    }
+    return {
+      content: content.trim(),
+      model: typeof data.model === "string" ? data.model : model,
+      requestedModel: model,
+    };
   }
 
   if (deadline && (deadline.aborted || timedOut)) throw new OpenRouterTimeoutError();
@@ -500,7 +540,7 @@ export async function parseReportText(text: string): Promise<ParsedProject[]> {
 // Подготовка сотрудника к встрече 1:1 с руководителем (личное резюме за период)
 // ---------------------------------------------------------------------------
 
-const REVIEW_SYSTEM_PROMPT = `Ты — карьерный ассистент. Помогаешь сотруднику (аналитика данных / веб-разработка) подготовиться к ежеквартальной встрече один на один с руководителем. На основе его СОБСТВЕННЫХ недельных отчётов за период собери материалы, чтобы он выступил уверенно, честно и по делу.
+const REVIEW_SYSTEM_PROMPT = `Ты — карьерный ассистент. Помогаешь сотруднику (аналитика данных / веб-разработка) подготовиться к встрече один на один с руководителем. На основе его СОБСТВЕННЫХ недельных отчётов за период собери материалы, чтобы он выступил уверенно, честно и по делу.
 
 Пиши строго по-русски, от первого лица («я сделал», «мне удалось»), уверенно, но без хвастовства и воды. Опирайся ТОЛЬКО на факты из отчётов — ничего не выдумывай и не преувеличивай. Где возможно, переводи процесс в результат и пользу для команды/бизнеса. Если данных мало — честно отметь это и подскажи, что стоит добавить к разговору.
 
@@ -524,7 +564,13 @@ const REVIEW_SYSTEM_PROMPT = `Ты — карьерный ассистент. П
 ## Что обсудить с руководителем
 3–5 готовых реплик и вопросов для разговора: где нужна поддержка, ресурсы, обратная связь или развитие. Формулируй так, чтобы можно было произнести вслух.
 
-Уложись в 500 слов. Если в конце дан «Личный акцент» — учти его при расстановке приоритетов, но не в ущерб честности.`;
+Уложись в 500 слов. Если дан «Личный акцент» — учти его при расстановке приоритетов, но не в ущерб честности.`;
+
+const REVIEW_EVIDENCE_PROMPT = `Собери краткие фактические заметки из части недельных отчётов сотрудника для итоговой встречи с руководителем. Указывай проекты, недели, конкретные результаты и цифры, решённые и открытые проблемы, новые навыки и планы. Сохрани факты, связанные с личным акцентом, если он указан. Объединяй повторяющиеся записи, опирайся только на отчёты, пиши по-русски, списком до 250 слов.`;
+
+const REVIEW_CHUNK_CHARS = 28_000;
+const REVIEW_PARALLEL_CHUNKS = 2;
+const REVIEW_HEADINGS = REVIEW_SYSTEM_PROMPT.toLowerCase().match(/^## .+$/gm) ?? [];
 
 export type ReviewInput = {
   periodLabel: string;
@@ -547,40 +593,96 @@ export type ReviewInput = {
   }[];
 };
 
-function buildReviewPrompt(input: ReviewInput): string {
-  const lines: string[] = [
-    `Сотрудник: ${input.userName}. Период: ${input.periodLabel}.`,
-    `За период: сдано отчётов за ${input.stats.weeksReported} из ${input.stats.weeksTotal} недель; проектов — ${input.stats.projects}; записей с блокерами — ${input.stats.blockers}.`,
-    "",
-    "Выдержки из его недельных отчётов, сгруппированные по проектам (от старых недель к новым):",
-    "",
-  ];
-  for (const p of input.projects) {
-    lines.push(`### Проект: ${p.name || "—"}`);
-    for (const w of p.weeks) {
-      lines.push(`Неделя ${w.weekLabel}:`);
-      if (w.done.trim()) lines.push(`  Сделано: ${w.done.trim()}`);
-      if (w.blockers.trim()) lines.push(`  Блокеры: ${w.blockers.trim()}`);
-      if (w.plans.trim()) lines.push(`  Планы: ${w.plans.trim()}`);
+function buildReviewChunks(projects: ReviewInput["projects"]): string[] {
+  const chunks: string[] = [];
+  let chunk = "";
+  let currentProject = "";
+
+  for (const project of projects) {
+    const heading = `### Проект: ${project.name || "—"}\n`;
+    for (const week of project.weeks) {
+      const details = [
+        week.done.trim() && `Сделано: ${week.done.trim()}`,
+        week.blockers.trim() && `Блокеры: ${week.blockers.trim()}`,
+        week.plans.trim() && `Планы: ${week.plans.trim()}`,
+      ].filter(Boolean).join("\n");
+      const weekHeading = `Неделя ${week.weekLabel}:\n`;
+      const maxDetails = Math.max(1, REVIEW_CHUNK_CHARS - heading.length - weekHeading.length - 2);
+
+      for (let offset = 0; offset < details.length; offset += maxDetails) {
+        const entry = weekHeading + details.slice(offset, offset + maxDetails) + "\n\n";
+        const newProject = currentProject !== heading;
+        if (chunk && chunk.length + entry.length + (newProject ? heading.length : 0) > REVIEW_CHUNK_CHARS) {
+          chunks.push(chunk);
+          chunk = "";
+          currentProject = "";
+        }
+        if (currentProject !== heading) {
+          chunk += heading;
+          currentProject = heading;
+        }
+        chunk += entry;
+      }
     }
-    lines.push("");
   }
-  if (input.focus?.trim()) {
-    lines.push(`Личный акцент от сотрудника: ${input.focus.trim()}`);
-  }
-  return lines.join("\n");
+  if (chunk) chunks.push(chunk);
+  return chunks;
 }
 
 export async function writeReviewPrep(
   input: ReviewInput,
 ): Promise<{ content: string; model: string }> {
-  return callOpenRouter(
-    [
-      { role: "system", content: REVIEW_SYSTEM_PROMPT },
-      { role: "user", content: buildReviewPrompt(input) },
-    ],
-    { maxTokens: 2048, timeoutMs: 45_000 },
-  );
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(150_000)]);
+  const focus = input.focus?.trim();
+  const context = [
+    `Сотрудник: ${input.userName}. Период: ${input.periodLabel}.`,
+    `За период: сдано отчётов за ${input.stats.weeksReported} из ${input.stats.weeksTotal} недель; проектов — ${input.stats.projects}; записей с блокерами — ${input.stats.blockers}.`,
+    ...(focus ? [`Личный акцент от сотрудника: ${focus}`] : []),
+  ].join("\n");
+  const chunks = buildReviewChunks(input.projects);
+
+  try {
+    let reports = `Недельные отчёты по проектам:\n\n${chunks[0] ?? ""}`;
+    let preferredModel: string | undefined;
+    if (chunks.length > 1) {
+      const summarizeChunk = (chunk: string) => callOpenRouter(
+        [
+          { role: "system", content: REVIEW_EVIDENCE_PROMPT },
+          { role: "user", content: `${context}\n\nЧасть недельных отчётов:\n\n${chunk}` },
+        ],
+        { maxTokens: 1536, signal, attemptTimeoutMs: 35_000, preferredModel },
+      );
+      const first = await summarizeChunk(chunks[0]);
+      preferredModel = first.requestedModel;
+      const notes = [first.content];
+      for (let offset = 1; offset < chunks.length; offset += REVIEW_PARALLEL_CHUNKS) {
+        const batch = chunks.slice(offset, offset + REVIEW_PARALLEL_CHUNKS);
+        const results = await Promise.all(batch.map(summarizeChunk));
+        for (const result of results) notes.push(result.content);
+      }
+      reports = `Фактические заметки по всем частям периода:\n\n${notes.join("\n\n---\n\n")}`;
+    }
+
+    const { content, model } = await callOpenRouter(
+      [
+        { role: "system", content: REVIEW_SYSTEM_PROMPT },
+        { role: "user", content: `${context}\n\n${reports}` },
+      ],
+      {
+        maxTokens: 3072,
+        signal,
+        preferredModel,
+        acceptContent: (content) => {
+          const markdown = content.toLowerCase().replaceAll("**", "");
+          return REVIEW_HEADINGS.every((heading) => markdown.includes(heading));
+        },
+      },
+    );
+    return { content, model };
+  } finally {
+    controller.abort();
+  }
 }
 
 // ---------------------------------------------------------------------------

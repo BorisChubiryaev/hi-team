@@ -79,7 +79,7 @@ export default function ReviewPrepPanel({
   async function generate() {
     setLoading(true);
     setError("");
-    const signal = AbortSignal.timeout(65_000);
+    const signal = AbortSignal.timeout(185_000);
     const timeoutMessage = "Сервер не успел подготовить материалы. Попробуйте ещё раз.";
     try {
       const res = await fetch("/api/review", {
@@ -158,7 +158,7 @@ export default function ReviewPrepPanel({
           className="btn btn-primary"
         >
           {loading
-            ? "Готовлю…"
+            ? "Анализирую отчёты…"
             : content
               ? "Пересобрать"
               : "Собрать материалы к встрече"}
@@ -207,6 +207,7 @@ export default function ReviewPrepPanel({
         )}
       </div>
 
+      {loading && <p className="mt-2 text-sm text-muted" role="status">За большой период анализ может занять несколько минут.</p>}
       {error && <p className="mt-2 text-sm text-danger">{error}</p>}
 
       {editing ? (
