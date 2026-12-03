@@ -1,10 +1,18 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Manrope, Lora } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({
-  variable: "--font-inter",
+const sans = Manrope({
+  variable: "--font-manrope",
   subsets: ["latin", "cyrillic"],
+  display: "swap",
+});
+
+const serif = Lora({
+  variable: "--font-lora",
+  subsets: ["latin", "cyrillic"],
+  style: "italic",
+  weight: "500",
   display: "swap",
 });
 
@@ -20,7 +28,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ru" className={`${inter.variable} h-full antialiased`}>
+    <html
+      lang="ru"
+      suppressHydrationWarning
+      className={`${sans.variable} ${serif.variable} h-full antialiased`}
+    >
       <body className="min-h-full flex flex-col bg-canvas text-ink">
         {/* Ставим выбранную тему до отрисовки, чтобы не мигало. */}
         <script

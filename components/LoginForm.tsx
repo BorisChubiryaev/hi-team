@@ -47,7 +47,11 @@ export default function LoginForm() {
   }
 
   return (
-    <form onSubmit={submit} className="mt-6 space-y-4">
+    <form onSubmit={submit} className="login-form space-y-4">
+      <div className="login-intro">
+        <h1>{mode === "login" ? "Вход в команду" : "Первый вход"}</h1>
+        <p>{mode === "login" ? "Используйте почту, которую добавил администратор команды." : "Укажите свою почту и задайте пароль для входа в hi-team."}</p>
+      </div>
       {mode === "first" && (
         <div>
           <label htmlFor="name" className="block text-sm font-medium text-ink">
@@ -116,7 +120,7 @@ export default function LoginForm() {
         </div>
       )}
 
-      {error && <p className="text-sm text-danger">{error}</p>}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
 
       <button type="submit" disabled={pending} className="btn btn-primary w-full">
         {pending

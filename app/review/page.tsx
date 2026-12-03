@@ -92,7 +92,7 @@ export default async function ReviewPage({
         </div>
 
         {/* Факты за период */}
-        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <dl className="review-metrics">
           <StatTile
             label="Сдано недель"
             value={`${data.stats.weeksReported} из ${data.stats.weeksTotal}`}
@@ -103,7 +103,7 @@ export default async function ReviewPage({
             value={String(data.stats.doneEntries)}
           />
           <StatTile label="Блокеров" value={String(data.stats.blockers)} />
-        </div>
+        </dl>
 
         <ReviewPrepPanel
           key={selected.key}
@@ -127,9 +127,9 @@ export default async function ReviewPage({
 
 function StatTile({ label, value }: { label: string; value: string }) {
   return (
-    <div className="card p-3">
-      <p className="text-xs text-muted">{label}</p>
-      <p className="mt-0.5 text-xl font-semibold text-ink">{value}</p>
+    <div>
+      <dt className="text-sm text-muted">{label}</dt>
+      <dd>{value}</dd>
     </div>
   );
 }

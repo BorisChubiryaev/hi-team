@@ -1,0 +1,327 @@
+.page-width {
+  width: min(100% - clamp(2.5rem, 8vw, 8rem), 80rem);
+  margin-inline: auto;
+}
+.public-header {
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.public-header nav,
+.public-actions,
+.cover-actions,
+.text-action {
+  display: flex;
+  align-items: center;
+}
+.public-header nav {
+  gap: 2.25rem;
+  margin-left: auto;
+  margin-right: 1.25rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.public-header nav a:hover,
+.text-action:hover {
+  color: var(--accent);
+}
+.public-actions {
+  gap: 0.8rem;
+}
+.public-header .btn {
+  background: transparent;
+  min-height: 38px;
+}
+.cover {
+  display: grid;
+  grid-template-columns: 1fr 1.03fr;
+  gap: clamp(2rem, 4.5vw, 5rem);
+  align-items: center;
+  padding-block: clamp(2.75rem, 5vw, 5.25rem);
+}
+.cover-copy h1,
+.section-grid h2,
+.login-intro h1,
+.login-cover p {
+  font-weight: 650;
+  letter-spacing: -0.04em;
+  line-height: 1.04;
+  text-wrap: balance;
+}
+.cover-copy h1 {
+  font-size: clamp(3.35rem, 5.65vw, 5.4rem);
+}
+.cover-copy em,
+.login-cover em {
+  display: block;
+  font-family: var(--font-lora), Georgia, serif;
+  font-weight: 500;
+  color: var(--accent);
+}
+.cover-copy em {
+  font-size: 0.84em;
+}
+.cover-copy > p,
+.section-lead p,
+.login-intro p {
+  line-height: 1.65;
+  color: var(--muted);
+}
+.cover-copy > p {
+  max-width: 40ch;
+  margin-top: 1.5rem;
+  font-size: clamp(1rem, 1.3vw, 1.22rem);
+}
+.cover-actions {
+  flex-wrap: wrap;
+  gap: 1.25rem 1.75rem;
+  margin-top: 2rem;
+}
+.cover-actions .btn {
+  min-height: 46px;
+  padding-inline: 1.2rem;
+}
+.text-action {
+  gap: 0.55rem;
+  font-size: 0.88rem;
+  font-weight: 650;
+  min-height: 40px;
+}
+.cover-art,
+.login-art {
+  position: relative;
+  overflow: hidden;
+  background: #8295cf;
+}
+.cover-art {
+  aspect-ratio: 1.22;
+  border-radius: 3px;
+}
+.cover-art img,
+.login-art img {
+  object-fit: cover;
+}
+.section-grid {
+  display: grid;
+  grid-template-columns: 0.83fr 1.17fr;
+  gap: clamp(2rem, 6.5vw, 7.5rem);
+  align-items: start;
+}
+.section-grid h2 {
+  font-size: clamp(2.15rem, 3.8vw, 3.6rem);
+}
+.section-lead p {
+  max-width: 32ch;
+  margin-top: 1.1rem;
+}
+.example-section {
+  padding-block: clamp(3rem, 5.4vw, 5.3rem);
+  border-block: 1px solid var(--line);
+  background: var(--card);
+}
+.example-sheet {
+  border-block: 2px solid var(--ink);
+}
+.example-controls {
+  display: flex;
+  gap: 1.6rem;
+  border-bottom: 1px solid var(--line);
+}
+.example-controls button {
+  min-height: 47px;
+  border-bottom: 3px solid transparent;
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+.example-controls button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.example-entries article,
+.example-summary {
+  padding: 1.1rem 0 1.3rem;
+}
+.example-entries article + article {
+  border-top: 1px solid var(--line);
+}
+.entry-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+.entry-heading h3,
+.example-summary h3 {
+  font-weight: 700;
+  font-size: 1.1rem;
+}
+.entry-heading span,
+.example-entries dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.example-entries dl {
+  margin-top: 0.75rem;
+  display: grid;
+  grid-template-columns: 4.7rem 1fr;
+  gap: 0.4rem;
+  align-items: baseline;
+  font-size: 0.9rem;
+}
+.example-entries dt.text-danger {
+  color: var(--danger);
+}
+.example-summary p {
+  margin-top: 1rem;
+  line-height: 1.7;
+  max-width: 60ch;
+}
+.features-section {
+  padding-block: clamp(3rem, 7vw, 7rem);
+}
+.feature-list {
+  border-top: 1px solid var(--line-strong);
+}
+.feature-list > div {
+  display: grid;
+  grid-template-columns: 0.9fr 1.1fr;
+  gap: 1.5rem;
+  padding: 1.1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.feature-list dt {
+  font-weight: 700;
+}
+.feature-list dd {
+  font-size: 0.92rem;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.public-footer {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding-block: 1.75rem;
+  border-top: 1px solid var(--line-strong);
+}
+.public-footer > span {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.public-footer .text-action {
+  margin-left: auto;
+}
+
+.login-page {
+  min-height: 100svh;
+}
+.login-spread {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(2.5rem, 7vw, 7rem);
+  align-items: center;
+  padding-block: clamp(2.5rem, 5vw, 4.5rem);
+}
+.login-panel {
+  width: min(100%, 25rem);
+  justify-self: center;
+}
+.login-intro {
+  margin-bottom: 2rem;
+}
+.login-intro h1 {
+  font-size: clamp(2.4rem, 3.35vw, 3.7rem);
+}
+.login-intro p {
+  font-size: 0.96rem;
+  margin-top: 1rem;
+  max-width: 35ch;
+}
+.login-form .input,
+.login-form .btn-primary {
+  min-height: 46px;
+}
+.login-form .input {
+  margin-top: 0.4rem;
+}
+.login-cover {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  color: #f6f7ff;
+  background: #243e99;
+  overflow: hidden;
+  border-radius: 3px;
+}
+.login-art {
+  min-height: 18rem;
+  aspect-ratio: 1.45;
+}
+.login-cover p {
+  margin: auto 0;
+  padding: clamp(1.5rem, 3vw, 2.7rem);
+  font-size: clamp(2rem, 3.3vw, 3.4rem);
+}
+.login-cover em {
+  color: #e4ebff;
+}
+@media (max-width: 760px) {
+  .public-header {
+    min-height: 62px;
+  }
+  .public-header nav {
+    display: none;
+  }
+  .cover,
+  .section-grid,
+  .login-spread {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.8rem;
+  }
+  .cover-copy h1 {
+    font-size: clamp(2.9rem, 8vw, 4.1rem);
+  }
+  .cover-copy > p {
+    margin-top: 1rem;
+  }
+  .cover-actions {
+    margin-top: 1.4rem;
+    gap: 0.6rem 1.2rem;
+  }
+  .cover-art {
+    aspect-ratio: 1.75;
+  }
+  .section-grid h2 br {
+    display: none;
+  }
+  .section-lead p {
+    max-width: 48ch;
+  }
+  .feature-list > div {
+    gap: 0.75rem;
+  }
+  .login-spread {
+    padding-block: clamp(2.25rem, 8vw, 4rem);
+  }
+  .login-cover {
+    display: none;
+  }
+  .login-form .input {
+    font-size: 1rem;
+  }
+}
+@media (max-width: 440px) {
+  .feature-list > div {
+    grid-template-columns: 1fr;
+    gap: 0.3rem;
+  }
+  .public-footer > span {
+    flex-basis: 100%;
+    order: 1;
+  }
+}
