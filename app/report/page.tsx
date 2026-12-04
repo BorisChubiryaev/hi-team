@@ -6,6 +6,7 @@ import { requireDbUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { writesReports } from "@/lib/roles";
 import { EDITABLE_WEEKS, isoDate, recentWeeks } from "@/lib/weeks";
+import { reportMarkdown } from "@/lib/report-markdown";
 import type { ProjectInput } from "@/lib/reports";
 
 export default async function ReportPage({
@@ -121,6 +122,26 @@ export default async function ReportPage({
               );
             })}
           </div>
+        </div>
+        <div className="mb-5 flex flex-wrap items-center gap-3">
+          {report ? (
+            <a
+              className="btn btn-ghost"
+              download={`hi-team-${selectedIso}.md`}
+              href={`data:text/markdown;charset=utf-8,${encodeURIComponent(reportMarkdown(selectedIso, initialProjects))}`}
+              title="Скачать сохранённую версию отчёта"
+            >
+              Экспорт для Jira
+            </a>
+          ) : (
+            <button type="button" className="btn btn-ghost" disabled>
+              Экспорт для Jira
+            </button>
+          )}
+          <a className="text-sm underline" href="/skills/weekly-report-to-jira/SKILL.md" download>
+            Скачать скилл для агента
+          </a>
+          <span className="text-sm text-muted">В файл попадёт сохранённый отчёт.</span>
         </div>
         <ReportForm
           key={selectedIso}
