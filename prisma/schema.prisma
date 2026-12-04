@@ -223,6 +223,7 @@ model ReportProject {
   reportId  String
   projectId String? // null только у строк до бэкфилла (prisma/backfill-projects.ts)
   name      String // название проекта/направления (снимок на момент отчёта)
+  jiraEpic  String? // ключ, ссылка или название эпика Jira на момент отчёта
   done      String  @default("") @db.Text // Сделано
   blockers  String  @default("") @db.Text // Блокеры
   plans     String  @default("") @db.Text // Планы

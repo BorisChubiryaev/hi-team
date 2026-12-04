@@ -13,6 +13,7 @@ export default function ReportForm({
   weekStartIso,
   initialProjects,
   projectNames = [],
+  epicNames,
   draftFromLabel = null,
   initialSubteamId = null,
   subteams = [],
@@ -22,6 +23,7 @@ export default function ReportForm({
   weekStartIso: string;
   initialProjects: ProjectInput[];
   projectNames?: string[];
+  epicNames?: string[];
   draftFromLabel?: string | null;
   // Текущая подкоманда автора (id) и набор подкоманд команды; нужно ли
   // показывать выбор (только командный отчёт; раздел руководителя — нет).
@@ -53,7 +55,9 @@ export default function ReportForm({
     try {
       const res = await improveReport(projects);
       if (res.ok) {
-        setProjects(res.projects);
+        setProjects((prev) =>
+          prev.map((p, i) => ({ ...res.projects[i], name: p.name, jiraEpic: p.jiraEpic })),
+        );
         setSaved(false);
       } else {
         setError(res.error);
@@ -70,7 +74,11 @@ export default function ReportForm({
       const res = await improveReport([projects[i]]);
       if (res.ok && res.projects[0]) {
         const improved = res.projects[0];
-        setProjects((prev) => prev.map((p, idx) => (idx === i ? improved : p)));
+        setProjects((prev) =>
+          prev.map((p, idx) =>
+            idx === i ? { ...improved, name: p.name, jiraEpic: p.jiraEpic } : p,
+          ),
+        );
         setSaved(false);
       } else if (!res.ok) {
         setError(res.error);
@@ -190,6 +198,19 @@ export default function ReportForm({
           </div>
 
           <div className="mt-4 space-y-4">
+            {epicNames && (
+              <div>
+                <span className="mb-1 block text-sm font-medium text-ink">Эпик Jira</span>
+                <ProjectCombobox
+                  value={p.jiraEpic ?? ""}
+                  onChange={(v) => update(i, "jiraEpic", v)}
+                  options={epicNames}
+                  placeholder="Ключ, ссылка или название эпика"
+                  ariaLabel="Эпик Jira"
+                  showOptionsLabel="Показать сохранённые эпики"
+                />
+              </div>
+            )}
             <Field
               label="Сделано"
               value={p.done}

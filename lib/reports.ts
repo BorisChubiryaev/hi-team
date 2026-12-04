@@ -7,6 +7,7 @@ import { EDITABLE_WEEKS, isoDate, recentWeeks } from "@/lib/weeks";
 
 export type ProjectInput = {
   name: string;
+  jiraEpic?: string;
   done: string;
   blockers: string;
   plans: string;
@@ -67,6 +68,7 @@ export async function saveUserReport(
   const cleaned = projects
     .map((p, i) => ({
       name: normalizeProjectName(p.name),
+      jiraEpic: p.jiraEpic?.trim(),
       done: p.done.trim(),
       blockers: p.blockers.trim(),
       plans: p.plans.trim(),
@@ -83,28 +85,47 @@ export async function saveUserReport(
     }
   }
 
-  // Оболочку отчёта создаём/находим отдельно, строки пишем через createMany —
-  // без вложенной транзакционной записи (надёжнее на пуле Neon).
-  const report = await prisma.report.upsert({
-    where: { userId_weekId: { userId, weekId: week.id } },
-    update: { workspaceId },
-    create: { userId, weekId: week.id, workspaceId },
-  });
+  await prisma.$transaction(async (tx) => {
+    const report = await tx.report.upsert({
+      where: { userId_weekId: { userId, weekId: week.id } },
+      update: { workspaceId },
+      create: { userId, weekId: week.id, workspaceId },
+    });
 
-  await prisma.$transaction([
-    prisma.reportProject.deleteMany({ where: { reportId: report.id } }),
-    prisma.reportProject.createMany({
-      data: cleaned.map((p) => ({
-        reportId: report.id,
-        projectId: p.name ? (idByName.get(p.name) ?? null) : null,
-        name: p.name,
-        done: p.done,
-        blockers: p.blockers,
-        plans: p.plans,
-        order: p.order,
-      })),
-    }),
-  ]);
+    // Telegram не присылает эпик. Сохраняем выбранный в веб-форме эпик
+    // для одноимённых строк отчёта в прежнем порядке.
+    const previousEpics = new Map<string, (string | null)[]>();
+    if (cleaned.some((p) => p.jiraEpic === undefined)) {
+      const previous = await tx.reportProject.findMany({
+        where: { reportId: report.id },
+        orderBy: { order: "asc" },
+        select: { name: true, jiraEpic: true },
+      });
+      for (const row of previous) {
+        const name = normalizeProjectName(row.name).toLowerCase();
+        const epics = previousEpics.get(name) ?? [];
+        epics.push(row.jiraEpic);
+        previousEpics.set(name, epics);
+      }
+    }
+
+    await tx.reportProject.deleteMany({ where: { reportId: report.id } });
+    await tx.reportProject.createMany({
+      data: cleaned.map((p) => {
+        const previousEpic = previousEpics.get(p.name.toLowerCase())?.shift();
+        return {
+          reportId: report.id,
+          projectId: p.name ? (idByName.get(p.name) ?? null) : null,
+          name: p.name,
+          jiraEpic: (p.jiraEpic ?? previousEpic) || null,
+          done: p.done,
+          blockers: p.blockers,
+          plans: p.plans,
+          order: p.order,
+        };
+      }),
+    });
+  });
 
   return cleaned.length;
 }

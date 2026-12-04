@@ -11,11 +11,15 @@ export default function ProjectCombobox({
   onChange,
   options,
   placeholder,
+  ariaLabel,
+  showOptionsLabel = "Показать проекты",
 }: {
   value: string;
   onChange: (v: string) => void;
   options: string[];
   placeholder?: string;
+  ariaLabel?: string;
+  showOptionsLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -76,6 +80,7 @@ export default function ProjectCombobox({
         onKeyDown={onKeyDown}
         placeholder={placeholder}
         role="combobox"
+        aria-label={ariaLabel}
         aria-expanded={showList}
         aria-controls={listId}
         aria-autocomplete="list"
@@ -86,7 +91,7 @@ export default function ProjectCombobox({
         <button
           type="button"
           tabIndex={-1}
-          aria-label="Показать проекты"
+          aria-label={showOptionsLabel}
           // mousedown, чтобы не терять фокус поля (иначе onBlur закроет список).
           onMouseDown={(e) => {
             e.preventDefault();

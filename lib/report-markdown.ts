@@ -5,6 +5,7 @@ export function reportMarkdown(weekStart: string, projects: ProjectInput[]): str
   for (const project of projects) {
     sections.push(`## ${project.name.replace(/[\r\n]+/g, " ")}`);
     for (const [heading, value] of [
+      ["Эпик Jira", project.jiraEpic ?? ""],
       ["Сделано", project.done],
       ["Блокеры", project.blockers],
       ["Планы", project.plans],

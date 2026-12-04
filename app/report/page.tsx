@@ -40,6 +40,7 @@ export default async function ReportPage({
   let initialProjects: ProjectInput[] =
     report?.projects.map((p) => ({
       name: p.name,
+      jiraEpic: p.jiraEpic ?? "",
       done: p.done,
       blockers: p.blockers,
       plans: p.plans,
@@ -62,6 +63,7 @@ export default async function ReportPage({
       draftFromLabel = previous.week.label;
       initialProjects = previous.projects.map((p) => ({
         name: p.name,
+        jiraEpic: p.jiraEpic ?? "",
         done: p.plans,
         blockers: p.blockers,
         plans: "",
@@ -77,6 +79,15 @@ export default async function ReportPage({
       select: { name: true },
     })
   ).map((p) => p.name);
+
+  const epicNames = (
+    await prisma.reportProject.findMany({
+      where: { report: { userId: user.id }, jiraEpic: { not: null } },
+      distinct: ["jiraEpic"],
+      orderBy: { jiraEpic: "asc" },
+      select: { jiraEpic: true },
+    })
+  ).flatMap(({ jiraEpic }) => (jiraEpic ? [jiraEpic] : []));
 
   // Подкоманды команды автора — для выбора в форме.
   const subteams = await prisma.subteam.findMany({
@@ -148,6 +159,7 @@ export default async function ReportPage({
           weekStartIso={selectedIso}
           initialProjects={initialProjects}
           projectNames={projectNames}
+          epicNames={epicNames}
           draftFromLabel={draftFromLabel}
           initialSubteamId={user.subteamId}
           subteams={subteams}
