@@ -200,13 +200,13 @@ export default function ReportForm({
           <div className="mt-4 space-y-4">
             {epicNames && (
               <div>
-                <span className="mb-1 block text-sm font-medium text-ink">Эпик Jira</span>
+                <span className="mb-1 block text-sm font-medium text-ink">Эпик Jira (необязательно)</span>
                 <ProjectCombobox
                   value={p.jiraEpic ?? ""}
                   onChange={(v) => update(i, "jiraEpic", v)}
                   options={epicNames}
                   placeholder="Ключ, ссылка или название эпика"
-                  ariaLabel="Эпик Jira"
+                  ariaLabel="Эпик Jira (необязательно)"
                   showOptionsLabel="Показать сохранённые эпики"
                 />
               </div>

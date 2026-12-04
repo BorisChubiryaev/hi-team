@@ -31,13 +31,6 @@ export async function saveReport(
   try {
     const user = await requireUser();
     const week = weekStartIso || isoDate(currentWeekRange().start);
-    const missingEpic = projects.find((p) => p.done.trim() && !p.jiraEpic?.trim());
-    if (missingEpic) {
-      return {
-        ok: false,
-        error: `Укажите эпик Jira для строки «${missingEpic.name.trim() || "Без названия"}»`,
-      };
-    }
     await saveUserReport(
       user.id,
       week,
