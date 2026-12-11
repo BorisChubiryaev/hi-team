@@ -18,6 +18,7 @@ export default function ReportForm({
   initialSubteamId = null,
   subteams = [],
   showSubteam = false,
+  doneAndPlansRows,
   save = saveReport,
 }: {
   weekStartIso: string;
@@ -30,6 +31,7 @@ export default function ReportForm({
   initialSubteamId?: string | null;
   subteams?: SubteamLite[];
   showSubteam?: boolean;
+  doneAndPlansRows?: number;
   // Функция сохранения (server action). По умолчанию — командный отчёт;
   // раздел руководителя передаёт свою (приватный отчёт).
   save?: (
@@ -213,6 +215,7 @@ export default function ReportForm({
             )}
             <Field
               label="Сделано"
+              rows={doneAndPlansRows}
               value={p.done}
               onChange={(v) => update(i, "done", v)}
             />
@@ -223,6 +226,7 @@ export default function ReportForm({
             />
             <Field
               label="Планы"
+              rows={doneAndPlansRows}
               value={p.plans}
               onChange={(v) => update(i, "plans", v)}
             />
@@ -272,10 +276,12 @@ export default function ReportForm({
 
 function Field({
   label,
+  rows = 4,
   value,
   onChange,
 }: {
   label: string;
+  rows?: number;
   value: string;
   onChange: (v: string) => void;
 }) {
@@ -287,7 +293,7 @@ function Field({
       <textarea
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        rows={4}
+        rows={rows}
         className="input mt-1 min-h-28 resize-y"
       />
     </label>

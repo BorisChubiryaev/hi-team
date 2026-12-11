@@ -104,7 +104,7 @@ export default async function ReportPage({
         role={user.role}
         isSuperAdmin={user.isSuperAdmin}
       />
-      <main className="mx-auto w-full max-w-[1200px] px-4 py-8 sm:px-6">
+      <main className="mx-auto w-full max-w-[1100px] px-4 py-8 sm:px-6">
         <div className="mb-6">
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
             Мой отчёт
@@ -164,6 +164,7 @@ export default async function ReportPage({
           initialSubteamId={user.subteamId}
           subteams={subteams}
           showSubteam
+          doneAndPlansRows={8}
         />
       </main>
     </>
